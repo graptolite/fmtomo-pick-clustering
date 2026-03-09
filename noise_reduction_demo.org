@@ -1,0 +1,148 @@
+# -*- org-src-preserve-indentation: t; org-edit-src-content: 0; org-confirm-babel-evaluate: nil; -*-
+# NOTE: `org-src-preserve-indentation: t; org-edit-src-content: 0;` are options to ensure indentations are preserved for export to ipynb.
+# NOTE: `org-confirm-babel-evaluate: nil;` means no confirmation will be requested before executing code blocks
+
+#+TITLE: Event clustering as a way to reduce pick noise (demo)
+#+AUTHOR: Y. Li
+#+DATE: Feb 2026
+This notebook demonstrates the ability of event clustering to reduce pick noise using synthetic pick data infested with noise.
+* Synthetic data
+Synthetic data is generated in the form of collections of random numbers sampled from a normal distribution (representing picks). The number and selection of stations per collection is also randomised --- not all stations will pick up each event. The generation of this synthetic data is controlled by the following parameters.
+#+BEGIN_SRC python :session py01
+'''
+FMTOMO Teleseismic event clustering code
+    Copyright (C) 2026 Yingbo Li
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+'''
+
+import numpy as np
+
+# Number of stations in total.
+n_stas = 20
+# Number of subsamples to combine (events per cluster).
+n_subsamps = 7
+# Minimum number of stations in each subsample.
+min_stas = 7
+# Maximum number of station in each subsample (must not be greater than the total number of stations)
+max_stas = 20
+# Standard deviation of the signal (picks).
+signal_std = 1
+# Standard deviation of the noise to add to signal.
+noise_std = 0.3
+
+if max_stas > n_stas:
+    raise ValueError("The maximum number of stations in each subsample is greater than the total number of stations")
+#+END_SRC
+
+#+RESULTS:
+
+A "real" or reference sample is generated as follows. This sample has no noise and is subsampled to generate noisy pick collections. This reference sample is also used to compute (RMS) misfits.
+#+BEGIN_SRC python :session py01
+from clustering import *
+canon = demean({i:np.random.normal(scale=signal_std) for i in range(n_stas)})
+compute_misfit = lambda compare : np.sqrt(np.mean([(v-canon[k])**2 for k,v in compare.items()]))
+#+END_SRC
+
+#+RESULTS:
+
+Random subsamples are generated as follows. The initial misfit is the arithmetic mean of the RMS misfits between each subsample and the reference sample.
+#+BEGIN_SRC python :session py01
+subsample_sizes = np.random.randint(min_stas,max_stas,n_subsamps)
+subsamples = [{k:canon[k]+np.random.normal(scale=noise_std) for k in np.random.choice(range(n_stas),n,replace=False)} for n in subsample_sizes]
+initial_misfit = np.mean([compute_misfit(s) for s in subsamples])
+subsamples = [demean(s) for s in subsamples]
+#+END_SRC
+
+#+RESULTS:
+
+The combination process is as follows, with a plot to aid visualisation.
+#+BEGIN_SRC python :session py01 :results output
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+
+# The subsample pair with the most common stations is prioritised here.
+combined,history = overlap_subsamples(subsamples.copy(),[],"most")
+final_misfit = compute_misfit(combined)
+misfit_reduction = (100*(initial_misfit-final_misfit)/initial_misfit)
+print("Initial misfit",initial_misfit)
+print("Final misfit",final_misfit)
+print("Misfit reduction",misfit_reduction)
+
+# Plotting.
+fig,axs = plt.subplots(2,figsize=(4,6),sharex=True)
+cmap = mpl.colormaps["magma_r"]
+# Plot the progression of subsample combination.
+for i,best_combined in enumerate(history):
+    if (i+1) != len(history):
+        c = cmap(0.3+0.6*i/len(history))
+        l = None
+    else:
+        c = "g"
+        l = "Final guess"
+    axs[0].scatter(best_combined.keys(),best_combined.values(),color=c,s=7,label=l)
+axs[0].scatter(canon.keys(),canon.values(),c="grey",linewidth=0,zorder=-1,label="True",s=60,marker="*")
+axs[0].plot(canon.keys(),canon.values(),c="grey",linewidth=0.5,zorder=-1)
+axs[0].set_xlabel("Station index")
+axs[0].set_ylabel("Value")
+axs[0].set_title("Subsample combination")
+
+# Plot the station coverage per subsample (as well as the station values for each subsample).
+for i,subs in enumerate(subsamples):
+    subs = dict(sorted(subs.items()))
+    axs[0].scatter(subs.keys(),subs.values(),s=3,c="b",zorder=-10,label="Samples" if i==0 else None)
+    axs[1].scatter(subs.keys(),[-i/len(subsamples)]*len(subs),linewidth=0.5,c="b",marker="s")
+for i in range(-1,len(canon)):
+    axs[1].axvline(i+0.5,c="k")
+axs[1].set_title("Sta coverage")
+axs[1].set_ylabel("Sample")
+axs[1].set_xlabel("Station index")
+axs[1].set(yticklabels=[])
+axs[1].tick_params(left=False)
+axs[0].legend()
+plt.show()
+#+END_SRC
+
+#+RESULTS:
+: Initial misfit 0.30532438281505764
+: Final misfit 0.21537578691866488
+: Misfit reduction 29.460010716168973
+
+The upper axis shows the progression of subsample combination, with the stars representing the reference values. These stars are joined together by a line purely to assist in locating them (the line is not meant to imply any interdependence). The green dots represent the final combined dataset. The blue dots represent individual subsamples. The blue dots represent the subsamples. The dots coloured by the reversed magma colourmap document the recursive combination of subsample-pairs (with darker colours being later). The lower axis records the station coverage for each subsample (each row), with columnwise stations. The x-axis (station index) is shared between the two axes.
+* Repeats
+The above will likely show a reduction the misfit as long as the number of subsamples is reasonably large and the minimum number of stations isn't too low. However, as there is a degree of randomness involved, this may not necessarily always be the case. Instead, we can repeat the process many times to obtain a distribution of the misfit reductions and gain an idea of expected values.
+
+#+BEGIN_SRC python :session py01 :results output
+n_repeats = 200
+misfit_reductions = list()
+# Which degree of overlap between subsamples to prioritise when combining subsample pairs. Choice out of: {"most","least","random"}
+prioritize_overlap = "most"
+for i in range(n_repeats):
+    subsample_sizes = np.random.randint(min_stas,max_stas,n_subsamps)
+    subsamples = [{k:canon[k]+np.random.normal(scale=noise_std) for k in np.random.choice(range(n_stas),n,replace=False)} for n in subsample_sizes]
+    initial_misfit = np.mean([compute_misfit(s) for s in subsamples])
+    subsamples = [demean(s) for s in subsamples]
+    combined,_ = overlap_subsamples(subsamples.copy(),None,prioritize_overlap)
+    final_misfit = compute_misfit(combined)
+    misfit_reduction = (100*(initial_misfit-final_misfit)/initial_misfit)
+    misfit_reductions.append(misfit_reduction)
+plt.hist(misfit_reductions)
+plt.xlabel("Misfit reduction /%")
+plt.ylabel("Count")
+plt.show()
+#+END_SRC
+
+#+RESULTS:
+
+Using the unmodified parameters in the first code block, the peak of this distribution should lie around 40%, irrespective of the choice of which level of station overlap between subsamples should be prioritised.

@@ -1,0 +1,73 @@
+# -*- org-src-preserve-indentation: t; org-edit-src-content: 0; org-confirm-babel-evaluate: nil; -*-
+# NOTE: `org-src-preserve-indentation: t; org-edit-src-content: 0;` are options to ensure indentations are preserved for export to ipynb.
+# NOTE: `org-confirm-babel-evaluate: nil;` means no confirmation will be requested before executing code blocks
+
+#+TITLE: FMTOMO event clustering
+#+AUTHOR: Y. Li
+#+DATE: Feb 2026
+This notebook illustrates how event clustering is achieved using FMTOMO format files.
+* Generating Clusters
+The clustering method is encoded into the function =cluster= of =generate_clusters.py=. The overall workflow is:
+1. Identify the earthquakes of interest from the supplied =sourcestele.in=.
+2. Compile the location of these earthquakes from their ttr pickfiles, and transform from geocentric polar to geocentric cartesian.
+3. Identify the degree of (discretised) azimuthal coverage provided by the unclustered events.
+4. Generate event clusters using K-mean clustering until the collection of clustered events has the same degree of discretised azimuthal coverage as the unclustered events.
+
+Example clusters are generated as follows. Core going phases are ignored.
+#+BEGIN_SRC python :session py01
+'''
+FMTOMO Teleseismic event clustering code
+    Copyright (C) 2026 Yingbo Li
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+'''
+
+from generate_clusters import cluster
+
+clat=-54.63
+clon=158.86
+ttrs_path = "day-ZP-21-picks"
+sourcestele = "sourcestele.in"
+# Min picks is set to one here (i.e. no additional minimum pick filtering) since the minimum pick filters happened prior to preliminary tomography filtering.
+cluster(sourcestele,ttrs_path,azi_bin_interval=10,max_clusters=20,min_picks=1,ignore_phases=["PKP","PKIKP","PKiKP"])
+#+END_SRC
+
+#+RESULTS:
+: None
+* Cluster Visualisation
+The clusters can be visualised using GMT, as called by the following code block.
+
+#+BEGIN_SRC python :session py01
+import subprocess
+subprocess.call(["bash","plot_clusters.sh","plot",str(clat),str(clon)])
+#+END_SRC
+
+#+RESULTS:
+: 0
+* Generating Clustered "Events"
+Events within a cluster can be treated as an event originating from the centre with averaged pick (relative) arrival times. The assignment of events to clusters is completed in the above code blocks. The method behind the averaging of pick clusters is encoded into =clustering.py= (and applied to pick files by the function =cluster_picks= in =cluster_picks.py=), and can be simplified as:
+1. Take two events within the same cluster. These events should be represented by pick collections with zero mean.
+2. Identify matching stations within the two clusters.
+3. Shift the values of one cluster to get equalise the *mean* of all picks from the matching stations between the two events
+4. Compute the per-station arithmetic mean.
+
+
+For simplicity, the resulting events are treated as P events as the ray paths in the model space will be broadly similar for non-core going phases.
+
+#+BEGIN_SRC python :session py01
+from cluster_picks import cluster_picks
+cluster_picks("clustered")
+#+END_SRC
+
+#+RESULTS:
